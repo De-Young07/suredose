@@ -7,10 +7,11 @@ import BigButton from "@/components/BigButton";
 import ChoiceCard from "@/components/ChoiceCard";
 import StatusBadge from "@/components/StatusBadge";
 import { DRUGS, lookupCode } from "@/lib/mockData";
-import { buildSchedule, recommendDose, validateDose } from "@/lib/scheduling";
+import { buildSchedule, recommendDose, toLocalDateTimeInput, validateDose } from "@/lib/scheduling";
+import { normalizeNgPhone } from "@/lib/phone";
 import { useTreatment } from "@/lib/treatmentStore";
 import { useAuth } from "@/lib/auth";
-import { createTreatmentCloud, generateUniqueCode } from "@/lib/cloud";
+import { buildReminderBody, createTreatmentCloud, generateUniqueCode, scheduleReminderJobs } from "@/lib/cloud";
 import type { Drug, PatientType, Treatment } from "@/lib/types";
 import { toast } from "sonner";
 
@@ -23,7 +24,8 @@ export default function PharmacistFlow() {
   const { user, signOut } = useAuth();
   const [step, setStep] = useState<Step>(1);
 
-  const [drug, setDrug] = useState<Drug>(DRUGS[0]);
+  const malariaDrugs = DRUGS.filter((d) => d.condition === "malaria");
+  const [drug, setDrug] = useState<Drug>(malariaDrugs[0]);
   const [codeMode, setCodeMode] = useState<"existing" | "generate" | null>(null);
   const [existingCode, setExistingCode] = useState("");
   const [generatedCode, setGeneratedCode] = useState("");
@@ -35,9 +37,7 @@ export default function PharmacistFlow() {
   const [duration, setDuration] = useState<number>(drug.defaultDurationDays);
   const [doseError, setDoseError] = useState<string | null>(null);
   const [firstDoseChoice, setFirstDoseChoice] = useState<"taken" | "now" | "schedule" | null>(null);
-  const [firstDoseTime, setFirstDoseTime] = useState<string>(() => {
-    const d = new Date(); d.setMinutes(0, 0, 0); return d.toISOString().slice(0, 16);
-  });
+  const [firstDoseTime, setFirstDoseTime] = useState<string>(() => toLocalDateTimeInput());
   const [contactPhone, setContactPhone] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,21 +76,33 @@ export default function PharmacistFlow() {
 
   const onCodeStep = () => {
     if (codeMode === "existing") {
+      if (!existingCode.trim()) { toast.error(t("patient.invalidCode")); return; }
       const found = lookupCode(existingCode);
-      if (!found) { toast.error(t("patient.invalidCode")); return; }
-      setDrug(found.drug); setStep(3);
+      if (found) setDrug(found.drug);
+      setStep(3);
     } else {
       setStep(3);
     }
   };
 
   const activate = async () => {
+    const normalizedPhone = contactPhone.trim() ? normalizeNgPhone(contactPhone) : null;
+    if (contactPhone.trim() && !normalizedPhone) {
+      toast.error("Enter a valid Nigerian phone number (e.g. 08031234567 or +2348031234567).");
+      return;
+    }
+    const normalizedWa = whatsapp.trim() ? normalizeNgPhone(whatsapp) : null;
+    if (whatsapp.trim() && !normalizedWa) {
+      toast.error("Enter a valid WhatsApp number (e.g. 08031234567 or +2348031234567).");
+      return;
+    }
+
     setBusy(true);
     try {
       let firstAt = new Date();
       if (firstDoseChoice === "taken" || firstDoseChoice === "schedule") firstAt = new Date(firstDoseTime);
       const totalDoses = Math.max(1, Math.round((duration * 24) / frequency));
-      const code = (codeMode === "existing" ? existingCode : generatedCode).toUpperCase();
+      const code = (codeMode === "existing" ? existingCode : generatedCode).trim().toUpperCase();
       const schedule = buildSchedule(totalDoses, frequency, firstAt);
       if (firstDoseChoice === "taken") {
         schedule[0] = { ...schedule[0], status: "taken", takenAt: firstAt.toISOString() };
@@ -106,17 +118,35 @@ export default function PharmacistFlow() {
         patientType,
         age: age ? Number(age) : undefined,
         weightKg: weight ? Number(weight) : undefined,
-        patientPhone: contactPhone || undefined,
+        patientPhone: normalizedPhone ?? undefined,
         firstDoseAt: firstAt.toISOString(),
         schedule,
         activatorRole: "pharmacist",
       });
 
+      const reminderTarget = normalizedWa ?? normalizedPhone;
+      const reminderChannel = normalizedWa ? "whatsapp" : "sms";
+      if (reminderTarget && normalizedPhone) {
+        try {
+          await scheduleReminderJobs({
+            code,
+            phone: normalizedPhone,
+            channel: reminderChannel,
+            toPhone: reminderTarget,
+            schedule,
+            drugName: drug.name,
+            bodyTemplate: (n, name) => buildReminderBody(n, dose, name),
+          });
+        } catch {
+          toast.warning("Treatment created, but SMS/WhatsApp reminders could not be queued yet.");
+        }
+      }
+
       const treatment: Treatment = {
         code, condition: drug.condition, drug,
         dosePerIntake: dose, frequencyHours: frequency, durationDays: duration, totalDoses,
         patientType, age: age ? Number(age) : undefined, weightKg: weight ? Number(weight) : undefined,
-        contactPhone, whatsappPhone: whatsapp,
+        contactPhone: normalizedPhone ?? undefined, whatsappPhone: normalizedWa ?? undefined,
         firstDoseAt: firstAt.toISOString(),
         schedule,
         startedVia: "pharmacist", createdAt: new Date().toISOString(),
@@ -177,7 +207,7 @@ export default function PharmacistFlow() {
       <ShellHeader title={t("pharmacist.selectDrug")} subtitle={t("pharmacist.selectDrugSubtitle")} onBack={back} step={{ current: 2, total: 7 }}>
         <StatusBadge tone="success">{t("pharmacist.conditionMalaria")}</StatusBadge>
         <div className="mt-4 space-y-2.5">
-          {DRUGS.map((d) => (
+          {malariaDrugs.map((d) => (
             <ChoiceCard key={d.id} title={d.name} description={`${d.strength} • ${d.packSizes[0]}`} selected={drug.id === d.id} onClick={() => onSelectDrug(d)} />
           ))}
         </div>

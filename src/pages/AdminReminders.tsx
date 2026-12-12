@@ -62,9 +62,11 @@ export default function AdminReminders() {
       .eq("id", j.id);
     if (error) toast.error(error.message);
     else {
-      toast.success("Queued for resend");
-      // Trigger send-reminders immediately
-      supabase.functions.invoke("send-reminders").catch(() => undefined);
+      const { error: fnErr } = await supabase.functions.invoke("send-reminders", {
+        body: { job_id: j.id },
+      });
+      if (fnErr) toast.warning(`Queued, but immediate send failed: ${fnErr.message}`);
+      else toast.success("Queued and triggered resend");
       await load();
     }
     setBusyId(null);

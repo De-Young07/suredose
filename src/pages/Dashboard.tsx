@@ -12,7 +12,8 @@ import ProgressBar from "@/components/ProgressBar";
 import StatusBadge from "@/components/StatusBadge";
 import { useTreatment } from "@/lib/treatmentStore";
 import { formatTime } from "@/lib/scheduling";
-import type { ReminderMode } from "@/lib/types";
+import { CONDITION_LABELS } from "@/lib/mockData";
+import type { DoseEntry, ReminderMode } from "@/lib/types";
 import type { AppLang } from "@/lib/i18n";
 import {
   ensureServiceWorker,
@@ -20,16 +21,15 @@ import {
   scheduleAllReminders,
   reminderEnvironment,
 } from "@/lib/notifications";
-import { recordDoseEvent } from "@/lib/cloud";
+import { buildReminderBody, recordDoseEvent, scheduleReminderJobs } from "@/lib/cloud";
 import { toast } from "sonner";
 
 type View = "dashboard" | "missed" | "help" | "complete" | "continuation";
 
 const LANG_IDS: AppLang[] = ["en", "pcm", "yo", "ha", "ig"];
-const REMINDER_ICONS: Record<ReminderMode, any> = {
+const REMINDER_ICONS: Partial<Record<ReminderMode, any>> = {
   sms: MessageSquare,
   whatsapp: MessageCircle,
-  voice: Phone,
   alarm: AlarmClock,
 };
 
@@ -38,10 +38,11 @@ const PROMPT_KEY = "suredose:reminder-prompt-shown";
 export default function Dashboard() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const { treatment, setTreatment, patch, patientCode, patientPhone } = useTreatment();
+  const { treatment, setTreatment, patch, patientCode, patientPhone, reminderSyncError, setReminderSyncError } = useTreatment();
   const [view, setView] = useState<View>("dashboard");
   const [selectedHelp, setSelectedHelp] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<"yes" | "no" | "unsure" | null>(null);
+  const [retryingSync, setRetryingSync] = useState(false);
 
   const HELP_ISSUES = [
     { id: "forgot", title: t("help.forgot"), body: t("help.forgotBody") },
@@ -53,9 +54,39 @@ export default function Dashboard() {
   const REMINDERS: { id: ReminderMode; label: string }[] = [
     { id: "sms", label: t("reminders.sms") },
     { id: "whatsapp", label: t("reminders.whatsapp") },
-    { id: "voice", label: t("reminders.voice") },
     { id: "alarm", label: t("reminders.alarm") },
   ];
+
+  const syncRemindersToCloud = async (
+    mode: ReminderMode | undefined,
+    schedule: DoseEntry[],
+    showSuccess = false
+  ) => {
+    if (!treatment) return;
+    if (mode !== "sms" && mode !== "whatsapp") {
+      setReminderSyncError(false);
+      return;
+    }
+    const activeCode = patientCode || treatment.code;
+    const activePhone = patientPhone || treatment.contactPhone || "";
+    if (!activeCode || !activePhone) return;
+    try {
+      await scheduleReminderJobs({
+        code: activeCode,
+        phone: activePhone,
+        channel: mode,
+        toPhone: activePhone,
+        schedule,
+        drugName: treatment.drug.name,
+        bodyTemplate: (n, name) => buildReminderBody(n, treatment.dosePerIntake, name),
+      });
+      setReminderSyncError(false);
+      if (showSuccess) toast.success("Reminders synced.");
+    } catch {
+      setReminderSyncError(true);
+      toast.warning("Could not sync SMS/WhatsApp reminders. Tap Retry on your dashboard.");
+    }
+  };
 
   // Continuation (pharmacist/doctor activations without language yet)
   const needsContinuation = treatment && !treatment.language;
@@ -136,14 +167,18 @@ export default function Dashboard() {
       <ShellHeader title={t("dashboard.contReminderTitle")} step={{ current: 2, total: 2 }} onBack={() => setContStep(1)}>
         <div className="space-y-2.5">
           {REMINDERS.map((r) => {
-            const Icon = REMINDER_ICONS[r.id];
+            const Icon = REMINDER_ICONS[r.id] ?? Bell;
             return (
               <ChoiceCard key={r.id} title={r.label} icon={<Icon className="h-5 w-5" />} selected={reminder === r.id} onClick={() => setReminder(r.id)} />
             );
           })}
         </div>
         <div className="mt-6">
-          <BigButton onClick={() => { patch({ language, reminderMode: reminder }); toast.success(t("dashboard.youAreSet")); }}>
+          <BigButton onClick={() => {
+            patch({ language, reminderMode: reminder });
+            syncRemindersToCloud(reminder, treatment.schedule);
+            toast.success(t("dashboard.youAreSet"));
+          }}>
             {t("dashboard.openDashboard")}
           </BigButton>
         </div>
@@ -222,6 +257,7 @@ export default function Dashboard() {
               return d;
             });
             patch({ schedule: shifted });
+            syncRemindersToCloud(treatment.reminderMode, shifted);
             if (patientCode) recordDoseEvent(patientCode, patientPhone, skipIdx, "skipped", currentDose.scheduledAt).catch(() => undefined);
             toast.warning(t("dashboard.skippedRecorded"));
             setView("dashboard");
@@ -251,7 +287,19 @@ export default function Dashboard() {
             )}
           </div>
           <div className="mt-6 space-y-3">
-            {issue.escalate && <BigButton variant="primary" onClick={() => toast.success(t("dashboard.connectingDemo"))}>{t("dashboard.speakToProfessional")}</BigButton>}
+            {issue.escalate && (
+              import.meta.env.VITE_CLINIC_CONTACT_PHONE ? (
+                <a href={`tel:${import.meta.env.VITE_CLINIC_CONTACT_PHONE}`} className="block">
+                  <BigButton variant="primary">
+                    <Phone className="mr-2 h-5 w-5" /> Call clinic ({import.meta.env.VITE_CLINIC_CONTACT_PHONE})
+                  </BigButton>
+                </a>
+              ) : (
+                <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs font-medium text-destructive">
+                  Please contact or visit your dispensing clinic immediately if symptoms worsen.
+                </div>
+              )
+            )}
             <BigButton variant="outline" onClick={() => { setSelectedHelp(null); setView("dashboard"); }}>{t("dashboard.backToTreatment")}</BigButton>
           </div>
         </ShellHeader>
@@ -269,7 +317,7 @@ export default function Dashboard() {
   }
 
   // ===== Dashboard =====
-  const ReminderIcon = treatment.reminderMode ? REMINDER_ICONS[treatment.reminderMode] : Bell;
+  const ReminderIcon = (treatment.reminderMode && REMINDER_ICONS[treatment.reminderMode]) || Bell;
   const reminderLabel = treatment.reminderMode ? t(`reminders.${treatment.reminderMode}`) : "—";
   const langKey = (treatment.language as AppLang) || (i18n.resolvedLanguage as AppLang) || "en";
   const langLabel = t(`languages.${langKey}`);
@@ -335,6 +383,23 @@ export default function Dashboard() {
         </div>
       )}
 
+      {reminderSyncError && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+          <span className="font-medium">Cloud reminder sync failed. Tap retry to queue SMS/WhatsApp reminders.</span>
+          <button
+            onClick={async () => {
+              setRetryingSync(true);
+              await syncRemindersToCloud(treatment.reminderMode, treatment.schedule, true);
+              setRetryingSync(false);
+            }}
+            disabled={retryingSync}
+            className="shrink-0 rounded-lg bg-destructive px-2.5 py-1.5 font-semibold text-destructive-foreground disabled:opacity-60"
+          >
+            {retryingSync ? "Syncing…" : "Retry"}
+          </button>
+        </div>
+      )}
+
       {wasMissed && (
         <div className="mb-4 flex items-start gap-2 rounded-xl bg-[hsl(var(--warning-soft))] p-3 text-[hsl(var(--warning-strong))]">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -346,8 +411,11 @@ export default function Dashboard() {
         <div className="flex items-start justify-between">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t("patient.condition")}</div>
-            <div className="text-lg font-semibold">Malaria</div>
+            <div className="text-lg font-semibold">{CONDITION_LABELS[treatment.condition] ?? treatment.condition}</div>
             <div className="mt-0.5 text-sm text-muted-foreground">{treatment.drug.name}</div>
+            <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary-soft))] px-2.5 py-1 text-xs font-semibold text-primary">
+              Take {treatment.dosePerIntake} · every {treatment.frequencyHours}h
+            </div>
           </div>
           <StatusBadge tone="success">{t("dashboard.active")}</StatusBadge>
         </div>

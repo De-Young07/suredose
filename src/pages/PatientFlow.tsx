@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CheckCircle2, MessageSquare, Phone, AlarmClock, MessageCircle, Clock, Calendar } from "lucide-react";
+import { CheckCircle2, MessageSquare, AlarmClock, MessageCircle, Clock, Calendar } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import ShellHeader from "@/components/ShellHeader";
 import BigButton from "@/components/BigButton";
 import ChoiceCard from "@/components/ChoiceCard";
 import StatusBadge from "@/components/StatusBadge";
-import { lookupCode } from "@/lib/mockData";
-import { buildSchedule, formatTime } from "@/lib/scheduling";
+import { CONDITION_LABELS, VALID_CODES, lookupCode } from "@/lib/mockData";
+import { buildSchedule, formatTime, toLocalDateTimeInput } from "@/lib/scheduling";
+import { normalizeNgPhone } from "@/lib/phone";
 import { useTreatment } from "@/lib/treatmentStore";
-import { claimTreatment, patientUpdate, scheduleReminderJobs } from "@/lib/cloud";
+import { buildReminderBody, claimTreatment, patientUpdate, scheduleReminderJobs } from "@/lib/cloud";
 import type { Drug, ReminderMode, Treatment } from "@/lib/types";
 import type { AppLang } from "@/lib/i18n";
 import { toast } from "sonner";
@@ -21,53 +22,69 @@ const LANG_IDS: AppLang[] = ["en", "pcm", "yo", "ha", "ig"];
 export default function PatientFlow() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const { setTreatment, setPatientCreds } = useTreatment();
+  const { setTreatment, setPatientCreds, setReminderSyncError } = useTreatment();
   const [step, setStep] = useState<Step>(1);
 
   const [code, setCode] = useState("");
   const [phone, setPhone] = useState("");
   const [drug, setDrug] = useState<Drug | null>(null);
+  const [claimed, setClaimed] = useState<Treatment | null>(null);
   const [verifiedCode, setVerifiedCode] = useState("");
   const [language, setLanguage] = useState<AppLang>((i18n.resolvedLanguage as AppLang) || "en");
   const [reminder, setReminder] = useState<ReminderMode>("sms");
   const [firstDoseChoice, setFirstDoseChoice] = useState<"taken" | "now" | "schedule" | null>(null);
-  const [firstDoseTime, setFirstDoseTime] = useState<string>(() => {
-    const d = new Date();
-    d.setMinutes(0, 0, 0);
-    return d.toISOString().slice(0, 16);
-  });
+  const [firstDoseTime, setFirstDoseTime] = useState<string>(() => toLocalDateTimeInput());
   const [busy, setBusy] = useState(false);
 
   const REMINDERS: { id: ReminderMode; label: string; desc: string; icon: any }[] = [
     { id: "sms", label: t("reminders.sms"), desc: t("reminders.smsDesc"), icon: MessageSquare },
     { id: "whatsapp", label: t("reminders.whatsapp"), desc: t("reminders.whatsappDesc"), icon: MessageCircle },
-    { id: "voice", label: t("reminders.voice"), desc: t("reminders.voiceDesc"), icon: Phone },
-    { id: "alarm", label: t("reminders.alarm"), desc: t("reminders.alarmDesc"), icon: AlarmClock },
+    { id: "alarm", label: t("reminders.alarm"), desc: `${t("reminders.alarmDesc")} (Works while browser is open)`, icon: AlarmClock },
   ];
 
   const back = () => (step === 1 ? navigate("/") : setStep((s) => (s - 1) as Step));
 
+  // Preserve clinician-customized regimen when available; fall back to drug defaults only for demo codes.
+  const effectiveDosePerIntake = claimed?.dosePerIntake ?? drug?.defaultDosePerIntake ?? "";
+  const effectiveFrequencyHours = claimed?.frequencyHours ?? drug?.defaultFrequencyHours ?? 12;
+  const effectiveDurationDays = claimed?.durationDays ?? drug?.defaultDurationDays ?? 3;
+  const effectiveTotalDoses = claimed?.totalDoses ?? drug?.totalDoses ?? 6;
+  const conditionLabel = drug ? (CONDITION_LABELS[drug.condition] ?? drug.condition) : "";
+
   const onValidate = async () => {
+    const normalizedPhone = normalizeNgPhone(phone);
+    if (!normalizedPhone) {
+      toast.error("Enter a valid Nigerian phone number (e.g. 08031234567 or +2348031234567).");
+      return;
+    }
+
+    const cleanCode = code.trim().toUpperCase();
+    const isDemoCode = VALID_CODES.some((c) => c.code === cleanCode);
+
     setBusy(true);
     try {
-      // Try cloud first (covers pharmacist/doctor-activated codes)
       try {
-        const cloudT = await claimTreatment(code, phone);
+        const cloudT = await claimTreatment(cleanCode, normalizedPhone);
+        setClaimed(cloudT);
         setDrug(cloudT.drug);
-        setVerifiedCode(code.trim().toUpperCase());
-        setPatientCreds(code.trim().toUpperCase(), phone.trim());
+        setVerifiedCode(cleanCode);
+        setPatientCreds(cleanCode, normalizedPhone);
         setStep(2);
         return;
-      } catch {
-        // Fall back to demo codes for the prototype
-        const found = lookupCode(code);
+      } catch (err: any) {
+        if (!isDemoCode) {
+          toast.error(err?.message || t("patient.invalidCode"));
+          return;
+        }
+        const found = lookupCode(cleanCode);
         if (!found) {
           toast.error(t("patient.invalidCode"));
           return;
         }
+        setClaimed(null);
         setDrug(found.drug);
         setVerifiedCode(found.code);
-        setPatientCreds(found.code, phone.trim());
+        setPatientCreds(found.code, normalizedPhone);
         setStep(2);
       }
     } finally {
@@ -77,54 +94,72 @@ export default function PatientFlow() {
 
   const finalize = async () => {
     if (!drug) return;
+    const normalizedPhone = normalizeNgPhone(phone) ?? phone.trim();
+
     let firstAt = new Date();
     if (firstDoseChoice === "taken" || firstDoseChoice === "schedule") {
       firstAt = new Date(firstDoseTime);
     }
-    const schedule = buildSchedule(drug.totalDoses, drug.defaultFrequencyHours, firstAt);
-    if (firstDoseChoice === "taken") {
+
+    const schedule = buildSchedule(effectiveTotalDoses, effectiveFrequencyHours, firstAt);
+    if (firstDoseChoice === "taken" && schedule.length > 0) {
       schedule[0] = { ...schedule[0], status: "taken", takenAt: firstAt.toISOString() };
     }
+
     const treatment: Treatment = {
       code: verifiedCode,
       condition: drug.condition,
       drug,
-      dosePerIntake: drug.defaultDosePerIntake,
-      frequencyHours: drug.defaultFrequencyHours,
-      durationDays: drug.defaultDurationDays,
-      totalDoses: drug.totalDoses,
+      dosePerIntake: effectiveDosePerIntake,
+      frequencyHours: effectiveFrequencyHours,
+      durationDays: effectiveDurationDays,
+      totalDoses: effectiveTotalDoses,
       language,
       reminderMode: reminder,
-      contactPhone: phone,
+      patientType: claimed?.patientType,
+      age: claimed?.age,
+      weightKg: claimed?.weightKg,
+      contactPhone: normalizedPhone,
+      caregiverPhone: claimed?.caregiverPhone,
+      severity: claimed?.severity,
       firstDoseAt: firstAt.toISOString(),
       schedule,
-      startedVia: "patient",
-      createdAt: new Date().toISOString(),
+      startedVia: claimed?.startedVia ?? "patient",
+      createdAt: claimed?.createdAt ?? new Date().toISOString(),
     };
     setTreatment(treatment);
-    // Switch UI language to chosen one
     if (language !== i18n.resolvedLanguage) i18n.changeLanguage(language);
-    // Best-effort cloud sync (silent)
-    patientUpdate(verifiedCode, phone, {
-      language,
-      reminderMode: reminder,
-      schedule,
-      firstDoseAt: firstAt.toISOString(),
-    }).catch(() => undefined);
-    // Enqueue SMS/WhatsApp reminders if patient picked one of those channels
-    if (reminder === "sms" || reminder === "whatsapp") {
-      scheduleReminderJobs({
-        code: verifiedCode,
-        phone,
-        channel: reminder,
-        toPhone: phone,
+
+    let syncFailed = false;
+    try {
+      await patientUpdate(verifiedCode, normalizedPhone, {
+        language,
+        reminderMode: reminder,
         schedule,
-        drugName: drug.name,
-        bodyTemplate: (n, name) =>
-          t("reminders.bodyTemplate", { defaultValue: "SureDose: time for dose {{n}} of {{drug}}. Reply TAKEN once done.", n, drug: name }),
-      }).catch(() => undefined);
+        firstDoseAt: firstAt.toISOString(),
+      });
+      if (reminder === "sms" || reminder === "whatsapp") {
+        await scheduleReminderJobs({
+          code: verifiedCode,
+          phone: normalizedPhone,
+          channel: reminder,
+          toPhone: normalizedPhone,
+          schedule,
+          drugName: drug.name,
+          bodyTemplate: (n, name) => buildReminderBody(n, effectiveDosePerIntake, name),
+        });
+      }
+      setReminderSyncError(false);
+    } catch {
+      syncFailed = true;
+      setReminderSyncError(true);
     }
-    toast.success(t("patient.activated"));
+
+    if (syncFailed) {
+      toast.warning("Treatment saved locally, but cloud reminder sync failed. Use Retry on your dashboard.");
+    } else {
+      toast.success(t("patient.activated"));
+    }
     navigate("/dashboard");
   };
 
@@ -169,11 +204,12 @@ export default function PatientFlow() {
       <ShellHeader title={t("patient.step2Title")} subtitle={t("patient.step2Subtitle")} onBack={back} step={{ current: 2, total: 7 }}>
         <StatusBadge tone="success"><CheckCircle2 className="h-3.5 w-3.5" /> {t("patient.codeVerified")}</StatusBadge>
         <div className="sd-card mt-4 space-y-3">
-          <Row label={t("patient.condition")} value="Malaria" />
+          <Row label={t("patient.condition")} value={conditionLabel} />
           <Row label={t("patient.drug")} value={drug.name} />
           <Row label={t("patient.strength")} value={drug.strength} />
-          <Row label={t("patient.duration")} value={t("patient.days", { count: drug.defaultDurationDays })} />
-          <Row label={t("patient.totalDoses")} value={`${drug.totalDoses}`} />
+          <Row label={t("patient.dosePerIntake")} value={effectiveDosePerIntake} />
+          <Row label={t("patient.duration")} value={t("patient.days", { count: effectiveDurationDays })} />
+          <Row label={t("patient.totalDoses")} value={`${effectiveTotalDoses}`} />
           <Row label={t("common.code")} value={verifiedCode} />
         </div>
         <div className="mt-6"><BigButton onClick={() => setStep(3)}>{t("common.continue")}</BigButton></div>
@@ -185,9 +221,10 @@ export default function PatientFlow() {
     return (
       <ShellHeader title={t("patient.step3Title")} subtitle={t("patient.step3Subtitle")} onBack={back} step={{ current: 3, total: 7 }}>
         <div className="sd-card space-y-3">
-          <Row label={t("patient.condition")} value="Malaria" />
-          <Row label={t("patient.totalDoses")} value={`${drug.totalDoses}`} />
-          <Row label={t("patient.duration")} value={t("patient.days", { count: drug.defaultDurationDays })} />
+          <Row label={t("patient.condition")} value={conditionLabel} />
+          <Row label={t("patient.dosePerIntake")} value={effectiveDosePerIntake} />
+          <Row label={t("patient.totalDoses")} value={`${effectiveTotalDoses}`} />
+          <Row label={t("patient.duration")} value={t("patient.days", { count: effectiveDurationDays })} />
           <Row label="Status" value={t("patient.statusReady")} />
         </div>
         <div className="mt-6"><BigButton onClick={() => setStep(4)}>{t("patient.setupCta")}</BigButton></div>
@@ -259,18 +296,18 @@ export default function PatientFlow() {
   if (step === 7 && drug) {
     let firstAt = new Date();
     if (firstDoseChoice === "taken" || firstDoseChoice === "schedule") firstAt = new Date(firstDoseTime);
-    const schedule = buildSchedule(drug.totalDoses, drug.defaultFrequencyHours, firstAt);
+    const schedule = buildSchedule(effectiveTotalDoses, effectiveFrequencyHours, firstAt);
     const endDate = new Date(schedule[schedule.length - 1].scheduledAt);
     const nextDose = firstDoseChoice === "taken" ? schedule[1] : schedule[0];
 
     return (
       <ShellHeader title={t("patient.confirmScheduleTitle")} subtitle={t("patient.confirmScheduleSubtitle")} onBack={back} step={{ current: 7, total: 7 }}>
         <div className="sd-card space-y-3">
-          <Row label={t("patient.condition")} value="Malaria" />
+          <Row label={t("patient.condition")} value={conditionLabel} />
           <Row label={t("patient.drug")} value={drug.name} />
-          <Row label={t("patient.dosePerIntake")} value={drug.defaultDosePerIntake} />
-          <Row label={t("patient.frequency")} value={t("patient.frequencyEvery", { hours: drug.defaultFrequencyHours })} />
-          <Row label={t("patient.totalDoses")} value={`${drug.totalDoses}`} />
+          <Row label={t("patient.dosePerIntake")} value={effectiveDosePerIntake} />
+          <Row label={t("patient.frequency")} value={t("patient.frequencyEvery", { hours: effectiveFrequencyHours })} />
+          <Row label={t("patient.totalDoses")} value={`${effectiveTotalDoses}`} />
           <Row label={t("patient.firstDose")} value={formatTime(schedule[0].scheduledAt)} />
           {nextDose && <Row label={t("patient.nextDose")} value={formatTime(nextDose.scheduledAt)} />}
           <Row label={t("patient.treatmentEnds")} value={endDate.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })} />

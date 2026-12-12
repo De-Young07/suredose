@@ -70,6 +70,13 @@ export function validateDose(input: string, drug: Drug): string | null {
   return null;
 }
 
+export function toLocalDateTimeInput(date?: Date): string {
+  const d = date ? new Date(date.getTime()) : new Date();
+  if (!date) d.setMinutes(0, 0, 0);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function formatTime(iso: string): string {
   const d = new Date(iso);
   return d.toLocaleString(undefined, {

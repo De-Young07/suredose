@@ -122,7 +122,7 @@ export default function Portal() {
       const prefix = CONDITION_PREFIX[drug.condition] ?? "RX";
       const newCodes = await bulkGenerateCodes({
         drug,
-        count: Math.max(1, Math.min(50, bulkCount)),
+        count: Math.max(1, Math.min(20, bulkCount)),
         prefix,
         activatorRole: role === "doctor" ? "doctor" : "pharmacist",
       });
@@ -286,18 +286,14 @@ export default function Portal() {
             <div className="rounded-2xl border border-border bg-card p-5">
               <h2 className="text-base font-semibold">Print a sheet of treatment codes</h2>
               <p className="mt-1 text-xs text-muted-foreground">Pre-generates treatments tied to a drug. Patients claim a code at the SureDose app and bind their own phone.</p>
-              <label className="mt-4 block text-sm font-medium">Drug</label>
+              <label className="mt-4 block text-sm font-medium">Drug (Malaria Day-1)</label>
               <select value={bulkDrugId} onChange={(e) => setBulkDrugId(e.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-input bg-background px-3 text-sm">
-                {Object.entries(CONDITION_LABELS).map(([cond, label]) => (
-                  <optgroup key={cond} label={label}>
-                    {DRUGS.filter((d) => d.condition === cond).map((d) => (
-                      <option key={d.id} value={d.id}>{d.name} — {d.strength}</option>
-                    ))}
-                  </optgroup>
+                {DRUGS.filter((d) => d.condition === "malaria").map((d) => (
+                  <option key={d.id} value={d.id}>{d.name} — {d.strength}</option>
                 ))}
               </select>
-              <label className="mt-3 block text-sm font-medium">Quantity (max 50)</label>
-              <input type="number" min={1} max={50} value={bulkCount} onChange={(e) => setBulkCount(Number(e.target.value))} className="mt-1.5 h-11 w-full rounded-xl border border-input bg-background px-3 text-sm" />
+              <label className="mt-3 block text-sm font-medium">Quantity (max 20)</label>
+              <input type="number" min={1} max={20} value={bulkCount} onChange={(e) => setBulkCount(Number(e.target.value))} className="mt-1.5 h-11 w-full rounded-xl border border-input bg-background px-3 text-sm" />
               <button onClick={runBulk} disabled={bulking} className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-60">
                 {bulking ? <><RefreshCw className="h-4 w-4 animate-spin" /> Generating…</> : <><Sparkles className="h-4 w-4" /> Generate codes</>}
               </button>

@@ -2,6 +2,11 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { DoseEntry, Drug, Treatment } from "./types";
 import { DRUGS } from "./mockData";
+import { formatPhoneOrRaw } from "./phone";
+
+export function buildReminderBody(doseIndex: number, dosePerIntake: string, drugName: string): string {
+  return `SureDose: Time for dose ${doseIndex} — take ${dosePerIntake} of ${drugName}.`;
+}
 
 // ===== Pharmacist/doctor: create treatment + code =====
 export interface CreateTreatmentInput {
@@ -38,8 +43,8 @@ export async function createTreatmentCloud(input: CreateTreatmentInput) {
     patient_type: input.patientType,
     patient_age: input.age,
     patient_weight: input.weightKg,
-    patient_phone: input.patientPhone || null,
-    caregiver_phone: input.caregiverPhone || null,
+    patient_phone: input.patientPhone ? formatPhoneOrRaw(input.patientPhone) : null,
+    caregiver_phone: input.caregiverPhone ? formatPhoneOrRaw(input.caregiverPhone) : null,
     schedule: input.schedule as any,
     first_dose_at: input.firstDoseAt,
   };
@@ -63,10 +68,12 @@ export async function createTreatmentCloud(input: CreateTreatmentInput) {
 export async function claimTreatment(code: string, phone: string): Promise<Treatment> {
   const { data, error } = await supabase.rpc("claim_treatment", {
     _code: code.trim().toUpperCase(),
-    _phone: phone.trim(),
+    _phone: formatPhoneOrRaw(phone),
   });
   if (error || !data) throw error ?? new Error("Invalid code or phone");
-  return rowToTreatment(data as any);
+  const t = rowToTreatment(data as any);
+  t.code = code.trim().toUpperCase();
+  return t;
 }
 
 // ===== Patient: update language/reminder/schedule/status =====
@@ -77,7 +84,7 @@ export async function patientUpdate(
 ) {
   const { data, error } = await supabase.rpc("patient_update_treatment", {
     _code: code.trim().toUpperCase(),
-    _phone: phone.trim(),
+    _phone: formatPhoneOrRaw(phone),
     _language: patch.language ?? null,
     _reminder_mode: patch.reminderMode ?? null,
     _schedule: (patch.schedule as any) ?? null,
@@ -108,9 +115,9 @@ export async function scheduleReminderJobs(args: {
   if (items.length === 0) return 0;
   const { data, error } = await supabase.rpc("patient_schedule_reminders", {
     _code: args.code.trim().toUpperCase(),
-    _phone: args.phone.trim(),
+    _phone: formatPhoneOrRaw(args.phone),
     _channel: args.channel,
-    _to_phone: args.toPhone.trim(),
+    _to_phone: formatPhoneOrRaw(args.toPhone),
     _items: items as any,
   });
   if (error) throw error;
@@ -127,7 +134,7 @@ export async function recordDoseEvent(
 ) {
   const { error } = await supabase.rpc("patient_record_dose", {
     _code: code.trim().toUpperCase(),
-    _phone: phone.trim(),
+    _phone: formatPhoneOrRaw(phone),
     _dose_index: doseIndex,
     _status: status,
     _scheduled_at: scheduledAt ?? null,
@@ -175,33 +182,32 @@ function rowToTreatment(row: any): Treatment {
   };
 }
 
-// ===== Bulk: generate N unbound treatment codes for clinic printing =====
+// ===== Bulk: generate N unbound treatment codes in a single batch RPC (max 20) =====
 export async function bulkGenerateCodes(args: {
   drug: Drug;
   count: number;
   prefix: string;
   activatorRole: "pharmacist" | "doctor";
 }): Promise<string[]> {
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData.user) throw new Error("Not authenticated");
-
-  const codes: string[] = [];
-  for (let i = 0; i < args.count; i++) {
-    const code = await generateUniqueCode(args.prefix);
-    const totalDoses = args.drug.totalDoses;
-    await createTreatmentCloud({
-      drug: args.drug,
-      code,
-      dosePerIntake: args.drug.defaultDosePerIntake,
-      frequencyHours: args.drug.defaultFrequencyHours,
-      durationDays: args.drug.defaultDurationDays,
-      totalDoses,
-      schedule: [],
-      activatorRole: args.activatorRole,
-    });
-    codes.push(code);
+  const safeCount = Math.max(1, Math.min(20, args.count));
+  const candidateSet = new Set<string>();
+  while (candidateSet.size < safeCount) {
+    const n = Math.floor(1000 + Math.random() * 9000);
+    candidateSet.add(`SD-${args.prefix}-${n}`);
   }
-  return codes;
+  const { data, error } = await supabase.rpc("bulk_create_treatments", {
+    _condition: args.drug.condition,
+    _drug_name: args.drug.name,
+    _drug_strength: args.drug.strength,
+    _dose_per_intake: args.drug.defaultDosePerIntake,
+    _frequency_hours: args.drug.defaultFrequencyHours,
+    _total_doses: args.drug.totalDoses,
+    _duration_days: args.drug.defaultDurationDays,
+    _activator_role: args.activatorRole,
+    _codes: Array.from(candidateSet),
+  });
+  if (error) throw error;
+  return ((data ?? []) as { code: string }[]).map((r) => r.code);
 }
 
 export async function generateUniqueCode(prefix = "MAL"): Promise<string> {

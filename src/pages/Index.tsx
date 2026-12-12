@@ -40,12 +40,12 @@ export default function Index() {
         <section className="sd-fade-in grid items-center gap-10 md:grid-cols-2 md:gap-12 md:pt-6">
           <div className="order-2 md:order-1">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[hsl(var(--primary-soft))] px-3 py-1 text-xs font-semibold text-primary">
-              <ShieldCheck className="h-3.5 w-3.5" /> Trusted by 240+ clinics across Nigeria
+              <ShieldCheck className="h-3.5 w-3.5" /> Guided dose adherence · Nigeria
             </span>
-            <h1 className="mt-4 text-4xl font-semibold leading-[1.05] tracking-tight md:text-6xl">Finish every treatment. For every condition.</h1>
-            <p className="mt-3 text-lg font-medium text-foreground">Malaria · Antibiotics · TB · Hypertension · Diabetes</p>
+            <h1 className="mt-4 text-4xl font-semibold leading-[1.05] tracking-tight md:text-6xl">Finish every treatment. Right dose, every time.</h1>
+            <p className="mt-3 text-lg font-medium text-foreground">Malaria ACTs · Dose-by-dose guidance · Built for clinic rollout</p>
             <p className="mt-2 max-w-lg text-sm leading-relaxed text-muted-foreground md:text-base">
-              A treatment code from your pharmacist or doctor turns into smart SMS / WhatsApp reminders, dose tracking, and adherence reports — in your language.
+              Treatment doesn't fail only at the clinic — it fails at home. A SureDose code from your pharmacist or doctor turns into clear SMS/WhatsApp reminders and exact dosage tracking in your language.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link to="/patient">
@@ -56,7 +56,7 @@ export default function Index() {
               </Link>
             </div>
             <p className="mt-3 text-xs text-muted-foreground">
-              Try it: code <span className="font-mono font-semibold">SD-MAL-3001</span> with any phone number.
+              Demo code: <span className="font-mono font-semibold">SD-MAL-2024</span> with any valid Nigerian phone number.
             </p>
           </div>
 
@@ -81,9 +81,9 @@ export default function Index() {
         </section>
 
         <section className="mt-10 grid grid-cols-3 gap-3 md:max-w-2xl">
-          <Stat n="98%" l="Course completion" />
-          <Stat n="48k+" l="Doses tracked" />
-          <Stat n="4.9★" l="Patient rating" />
+          <Stat n="5" l="Nigerian languages" />
+          <Stat n="1-Tap" l="Dose check-ins" />
+          <Stat n="SMS" l="Direct reminders" />
         </section>
 
         <section className="mt-8 grid gap-3 md:grid-cols-2">
@@ -133,10 +133,11 @@ export default function Index() {
         </section>
 
         <section className="mt-10">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">What clinicians say</h2>
-          <div className="mt-3 grid gap-3 md:grid-cols-2">
-            <Quote name="Dr. Aisha O." role="Family physician, Lagos" text="Adherence on our TB cohort jumped from 71% to 94% in three months. The bulk code sheets save my staff hours every week." />
-            <Quote name="Pharm. Ibrahim K." role="Community pharmacy, Kano" text="Patients walk out, claim the code on their phone, and the reminders just work — even in Hausa." />
+          <div className="sd-card sd-soft">
+            <h2 className="text-sm font-semibold text-primary">Built to prevent underdosing & overdosing at home</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Clinicians set the exact tablet count and interval at the counter. Patients get timely reminders and clear missed-dose or severe-symptom escalation guidance.
+            </p>
           </div>
         </section>
 
@@ -145,7 +146,7 @@ export default function Index() {
             <BigButton variant="primary">{t("home.startCta")}</BigButton>
           </Link>
           <p className="mt-3 text-center text-xs text-muted-foreground">
-            Try it: code <span className="font-mono font-semibold">SD-MAL-3001</span> with any phone number.
+            Demo code: <span className="font-mono font-semibold">SD-MAL-2024</span> with any valid Nigerian phone number.
           </p>
         </section>
       </main>

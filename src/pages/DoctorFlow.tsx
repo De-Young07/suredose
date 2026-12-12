@@ -6,10 +6,11 @@ import ShellHeader from "@/components/ShellHeader";
 import BigButton from "@/components/BigButton";
 import ChoiceCard from "@/components/ChoiceCard";
 import { DRUGS } from "@/lib/mockData";
-import { buildSchedule, recommendDose, validateDose } from "@/lib/scheduling";
+import { buildSchedule, recommendDose, toLocalDateTimeInput, validateDose } from "@/lib/scheduling";
+import { normalizeNgPhone } from "@/lib/phone";
 import { useTreatment } from "@/lib/treatmentStore";
 import { useAuth } from "@/lib/auth";
-import { createTreatmentCloud, generateUniqueCode } from "@/lib/cloud";
+import { buildReminderBody, createTreatmentCloud, generateUniqueCode, scheduleReminderJobs } from "@/lib/cloud";
 import type { Drug, Severity, Treatment } from "@/lib/types";
 import { toast } from "sonner";
 
@@ -30,7 +31,8 @@ export default function DoctorFlow() {
 
   const [prescriptionType, setPrescriptionType] = useState<"standard" | "custom" | null>(null);
 
-  const [drug, setDrug] = useState<Drug>(DRUGS[0]);
+  const malariaDrugs = DRUGS.filter((d) => d.condition === "malaria");
+  const [drug, setDrug] = useState<Drug>(malariaDrugs[0]);
   const [form, setForm] = useState<Drug["form"]>("tablet");
 
   const [dose, setDose] = useState(drug.defaultDosePerIntake);
@@ -40,9 +42,7 @@ export default function DoctorFlow() {
   const [reconfirm, setReconfirm] = useState(false);
 
   const [firstDoseStatus, setFirstDoseStatus] = useState<"clinic" | "home" | "later" | null>(null);
-  const [firstDoseTime, setFirstDoseTime] = useState<string>(() => {
-    const d = new Date(); d.setMinutes(0, 0, 0); return d.toISOString().slice(0, 16);
-  });
+  const [firstDoseTime, setFirstDoseTime] = useState<string>(() => toLocalDateTimeInput());
   const [contactPhone, setContactPhone] = useState("");
   const [caregiverPhone, setCaregiverPhone] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,6 +75,17 @@ export default function DoctorFlow() {
   };
 
   const activate = async () => {
+    const normalizedPhone = contactPhone.trim() ? normalizeNgPhone(contactPhone) : null;
+    if (contactPhone.trim() && !normalizedPhone) {
+      toast.error("Enter a valid Nigerian patient phone number (e.g. 08031234567).");
+      return;
+    }
+    const normalizedCaregiver = caregiverPhone.trim() ? normalizeNgPhone(caregiverPhone) : null;
+    if (caregiverPhone.trim() && !normalizedCaregiver) {
+      toast.error("Enter a valid Nigerian caregiver phone number (e.g. 08031234567).");
+      return;
+    }
+
     setBusy(true);
     try {
       let firstAt = new Date();
@@ -92,12 +103,28 @@ export default function DoctorFlow() {
         patientType: age && Number(age) < 12 ? "child" : "adult",
         age: age ? Number(age) : undefined,
         weightKg: weight ? Number(weight) : undefined,
-        patientPhone: contactPhone || undefined,
-        caregiverPhone: caregiverPhone || undefined,
+        patientPhone: normalizedPhone ?? undefined,
+        caregiverPhone: normalizedCaregiver ?? undefined,
         firstDoseAt: firstAt.toISOString(),
         schedule,
         activatorRole: "doctor",
       });
+
+      if (normalizedPhone) {
+        try {
+          await scheduleReminderJobs({
+            code,
+            phone: normalizedPhone,
+            channel: "sms",
+            toPhone: normalizedPhone,
+            schedule,
+            drugName: drug.name,
+            bodyTemplate: (n, name) => buildReminderBody(n, dose, name),
+          });
+        } catch {
+          toast.warning("Treatment created, but SMS reminders could not be queued yet.");
+        }
+      }
 
       const treatment: Treatment = {
         code, condition: drug.condition, drug,
@@ -106,7 +133,8 @@ export default function DoctorFlow() {
         age: age ? Number(age) : undefined,
         weightKg: weight ? Number(weight) : undefined,
         severity,
-        contactPhone, caregiverPhone,
+        contactPhone: normalizedPhone ?? undefined,
+        caregiverPhone: normalizedCaregiver ?? undefined,
         firstDoseAt: firstAt.toISOString(),
         schedule,
         startedVia: "doctor", createdAt: new Date().toISOString(),
@@ -212,7 +240,7 @@ export default function DoctorFlow() {
     return (
       <ShellHeader title={t("doctor.drugSelection")} subtitle="Condition: Malaria" onBack={back} step={{ current: 4, total: 7 }}>
         <div className="space-y-2.5">
-          {DRUGS.map((d) => (
+          {malariaDrugs.map((d) => (
             <ChoiceCard key={d.id} title={d.name} description={d.strength} selected={drug.id === d.id} onClick={() => { setDrug(d); setDose(d.defaultDosePerIntake); setFrequency(d.defaultFrequencyHours); setDuration(d.defaultDurationDays); }} />
           ))}
         </div>
